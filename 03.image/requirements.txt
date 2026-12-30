@@ -1,0 +1,14 @@
+# Hub and notebook (same versions as the GCP edition's standard image)
+jupyterhub==5.3.0
+jupyterlab==4.4.4
+notebook
+ipykernel
+# AWS and data processing
+boto3
+awscli
+s3fs
+pandas
+pyarrow
+numpy
+scikit-learn
+matplotlib

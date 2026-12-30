@@ -1,0 +1,60 @@
+// Infrastructure (01.infra): network -> EKS -> platform. Run once, then on changes.
+// Agent needs: terraform >= 1.10, aws cli v2, bash, and an AWS identity
+// (instance profile / role of the agent) allowed to manage VPC, EKS, IAM, S3, ECR, ELB.
+pipeline {
+  agent any   // 전용 에이전트를 쓰면: agent { label '<라벨>' }
+  options {
+    disableConcurrentBuilds()          // one infra change at a time (state lock is the second guard)
+    timeout(time: 90, unit: 'MINUTES')
+  }
+  parameters {
+    choice(name: 'ENV', choices: ['dev'], description: 'env/<ENV>/ 의 설정을 사용')
+    choice(name: 'STAGE', choices: ['all', '10-network', '20-eks', '30-platform'], description: '적용할 단계 (all = 순서대로 전부)')
+    choice(name: 'ACTION', choices: ['plan', 'apply', 'destroy'], description: 'plan = 조회만')
+    booleanParam(name: 'BOOTSTRAP_STATE', defaultValue: false, description: 'State 버킷 만들기 (처음 한 번)')
+  }
+  environment {
+    ENV            = "${params.ENV}"
+    TF_IN_AUTOMATION = 'true'
+    TF_INPUT       = '0'
+  }
+  stages {
+    stage('Tools') {
+      steps {
+        sh 'terraform version && aws --version && aws sts get-caller-identity'
+      }
+    }
+    stage('State bucket') {
+      when { expression { params.BOOTSTRAP_STATE } }
+      steps { sh 'scripts/bootstrap-state.sh' }
+    }
+    stage('Confirm') {
+      when { expression { params.ACTION != 'plan' } }
+      steps {
+        input message: "${params.ACTION} ${params.STAGE} (${params.ENV}) 을(를) 실행합니까?", ok: '실행'
+      }
+    }
+    stage('Terraform') {
+      steps {
+        script {
+          def stages = [
+            '10-network' : 'infra/network.tfstate',
+            '20-eks'     : 'infra/eks.tfstate',
+            '30-platform': 'infra/platform.tfstate',
+          ]
+          def order = params.STAGE == 'all' ? stages.keySet().toList() : [params.STAGE]
+          if (params.ACTION == 'destroy') { order = order.reverse() }   // platform first, network last
+          for (name in order) {
+            stage("${params.ACTION} ${name}") {
+              sh "scripts/tf.sh 01.infra/${name} ${stages[name]} ${params.ACTION}"
+            }
+          }
+        }
+      }
+    }
+    stage('Outputs') {
+      when { expression { params.ACTION == 'apply' && params.STAGE in ['all', '30-platform'] } }
+      steps { sh 'scripts/tf.sh 01.infra/30-platform infra/platform.tfstate output' }
+    }
+  }
+}

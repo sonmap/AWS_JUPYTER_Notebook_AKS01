@@ -1,0 +1,81 @@
+# JupyterHub of task "${task}" (rendered by Terraform; do not edit in the Pod).
+# One Hub per task. Every member gets a Linux user and a home on the task disk:
+#   /home/jupyter/<login name>        kept across Pod restarts (EBS volume)
+#   /home/jupyter/.hub                Hub database and cookie secret
+#   /home/jupyter/.uids.json          login name -> uid, so files keep their owner
+import json
+import os
+import pwd
+import subprocess
+from pathlib import Path
+
+c = get_config()  # noqa: F821
+
+TASK = "${task}"
+MEMBERS = json.loads('${members_json}')
+HOME_ROOT = Path("/home/jupyter")
+HUB_DIR = HOME_ROOT / ".hub"
+UID_FILE = HOME_ROOT / ".uids.json"
+FIRST_UID = 2000
+
+HUB_DIR.mkdir(parents=True, exist_ok=True)
+HUB_DIR.chmod(0o700)
+
+
+def _uids():
+    try:
+        return json.loads(UID_FILE.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def ensure_user(name):
+    """Linux user with the uid it had before (a restarted Pod has an empty /etc/passwd)."""
+    uids = _uids()
+    if name not in uids:
+        uids[name] = max([FIRST_UID - 1, *uids.values()]) + 1
+        UID_FILE.write_text(json.dumps(uids, indent=1, sort_keys=True))
+        UID_FILE.chmod(0o600)
+    uid, home = uids[name], HOME_ROOT / name
+    try:
+        pwd.getpwnam(name)
+    except KeyError:
+        subprocess.run(["groupadd", "--gid", str(uid), name], check=False)
+        subprocess.run(["useradd", "--uid", str(uid), "--gid", str(uid), "--home-dir", str(home),
+                        "--shell", "/bin/bash", "--no-create-home", name], check=True)
+    if not home.exists():
+        home.mkdir(parents=True)
+        home.chmod(0o700)
+        subprocess.run(["chown", str(uid) + ":" + str(uid), str(home)], check=True)
+
+
+def pre_spawn(spawner):
+    ensure_user(spawner.user.name)
+
+
+# --- address: https://<host>/${task}/ behind the shared ALB
+c.JupyterHub.bind_url = "http://0.0.0.0:8000/${task}/"
+c.JupyterHub.db_url = "sqlite:///" + str(HUB_DIR / "jupyterhub.sqlite")
+c.JupyterHub.cookie_secret_file = str(HUB_DIR / "cookie_secret")
+c.ConfigurableHTTPProxy.pid_file = "/tmp/jupyterhub-proxy.pid"
+
+# --- login (phase 1, test): one password per task, members of the request only.
+# Phase 2 replaces this with the load balancer's OIDC login.
+c.JupyterHub.authenticator_class = "dummy"
+c.DummyAuthenticator.password = os.environ["HUB_LOGIN_PASSWORD"]
+c.Authenticator.allowed_users = set(MEMBERS)
+c.Authenticator.allow_all = False
+
+# --- notebook servers: processes of the member's Linux user inside this Pod
+c.JupyterHub.spawner_class = "jupyterhub.spawner.LocalProcessSpawner"
+c.Spawner.pre_spawn_hook = pre_spawn
+c.Spawner.default_url = "/lab"
+c.Spawner.notebook_dir = "~"
+c.Spawner.http_timeout = 120
+# The Pod's AWS identity (EKS Pod Identity) reaches the member's processes:
+# boto3 / aws cli / s3fs work without keys and only as this task's role.
+c.Spawner.env_keep.extend([
+    "AWS_CONTAINER_CREDENTIALS_FULL_URI", "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
+    "AWS_REGION", "AWS_DEFAULT_REGION", "AWS_STS_REGIONAL_ENDPOINTS",
+    "TASK_NAME", "TASK_BUCKET", "SHARED_BUCKETS",
+])

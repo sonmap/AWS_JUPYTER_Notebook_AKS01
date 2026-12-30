@@ -1,0 +1,7 @@
+{
+  "task": {"name": "task02", "display_name": "고객 이탈 모델 (중지 상태 예시)"},
+  "members": ["user03@example.com"],
+  "image": "2027.01-1",
+  "resources": {"cpu": 4, "memory_gib": 16, "disk_gib": 100},
+  "running": false
+}

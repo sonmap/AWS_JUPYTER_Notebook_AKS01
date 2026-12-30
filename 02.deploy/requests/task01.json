@@ -1,0 +1,8 @@
+{
+  "task": {"name": "task01", "display_name": "수요 예측 분석"},
+  "members": ["user01@example.com", "user02@example.com"],
+  "image": "2027.01-1",
+  "resources": {"cpu": 2, "memory_gib": 8, "disk_gib": 50},
+  "running": true,
+  "data": {"shared_read_buckets": []}
+}

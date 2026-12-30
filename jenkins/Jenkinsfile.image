@@ -1,0 +1,27 @@
+// Jupyter image (03.image) -> ECR. Tags are immutable: use a new IMAGE_TAG each time.
+// Agent needs: docker, aws cli v2.
+pipeline {
+  agent any   // 전용 에이전트를 쓰면: agent { label '<라벨>' }
+  options { timeout(time: 60, unit: 'MINUTES') }
+  parameters {
+    choice(name: 'ENV', choices: ['dev'], description: 'env/<ENV>/ 의 설정을 사용')
+    string(name: 'IMAGE_TAG', defaultValue: '2027.01-1', description: '이미지 태그 (같은 태그로 다시 올릴 수 없음)')
+  }
+  environment { ENV = "${params.ENV}" }
+  stages {
+    stage('Build and push') {
+      steps {
+        sh '''
+          set -eu
+          . env/${ENV}/env.sh
+          REPO="$(scripts/tf.sh 01.infra/30-platform infra/platform.tfstate output -raw ecr_repository_url)"
+          REGISTRY="${REPO%%/*}"
+          aws ecr get-login-password --region "${AWS_REGION}" | docker login --username AWS --password-stdin "${REGISTRY}"
+          docker build -t "${REPO}:${IMAGE_TAG}" 03.image
+          docker push "${REPO}:${IMAGE_TAG}"
+          echo "image: ${REPO}:${IMAGE_TAG}"
+        '''
+      }
+    }
+  }
+}
